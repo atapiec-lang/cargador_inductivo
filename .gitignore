@@ -8,3 +8,6 @@
 .vscode/launch.json
 # Ignora los indices temporales de IntelliSense.
 .vscode/ipch
+
+# Ignora las copias de respaldo que genera ESP-IDF al actualizar la configuración.
+sdkconfig*.old
