@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firmware del emisor inductivo con ESP32-S3</title>
+<style>
+  @page {
+    size: A4;
+    margin: 17mm 14mm 19mm;
+    @bottom-right {
+      content: "Página " counter(page) " de " counter(pages);
+      color: #64748b;
+      font: 8pt Arial, sans-serif;
+    }
+  }
+  :root { color-scheme: light; }
+  body {
+    color: #172033;
+    font: 10pt/1.48 Arial, Helvetica, sans-serif;
+    margin: 0;
+  }
+  h1, h2, h3 { color: #12355b; line-height: 1.2; }
+  h1 { font-size: 25pt; margin: 0 0 12pt; }
+  h2 { font-size: 17pt; margin: 22pt 0 8pt; border-bottom: 1px solid #b8c8d8; padding-bottom: 4pt; }
+  h3 { font-size: 12pt; margin: 16pt 0 6pt; }
+  p { margin: 5pt 0 8pt; }
+  a { color: #075985; text-decoration: none; }
+  code, pre, .code {
+    font-family: Consolas, "Courier New", monospace;
+    color: #172033;
+  }
+  code { font-size: 9pt; }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: #f1f5f9;
+    border-left: 3px solid #3182a8;
+    padding: 8pt;
+    font-size: 8.5pt;
+    line-height: 1.4;
+  }
+  table { border-collapse: collapse; width: 100%; margin: 7pt 0 12pt; }
+  th, td { border: 1px solid #cbd5e1; padding: 4pt 5pt; vertical-align: top; }
+  th { background: #e8f0f7; color: #12355b; text-align: left; }
+  .listing { font-size: 8pt; line-height: 1.32; table-layout: fixed; }
+  .listing th:first-child, .listing td:first-child { width: 8%; text-align: center; }
+  .listing th:nth-child(2), .listing td:nth-child(2) { width: 38%; }
+  .listing .code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .listing tr { break-inside: avoid; }
+  thead { display: table-header-group; }
+  .compact { font-size: 9pt; }
+  .small { color: #475569; font-size: 8.5pt; }
+  .callout { background: #eff6ff; border-left: 4px solid #2563eb; padding: 8pt 10pt; margin: 9pt 0; }
+  .warning { background: #fff7ed; border-left-color: #ea580c; }
+  .cover { min-height: 235mm; display: flex; flex-direction: column; justify-content: center; }
+  .cover .eyebrow { color: #19708c; text-transform: uppercase; letter-spacing: 1.5pt; font-size: 10pt; }
+  .cover .subtitle { color: #475569; font-size: 13pt; max-width: 150mm; }
+  .cover .meta { margin-top: 30pt; border-top: 2px solid #3182a8; padding-top: 10pt; color: #475569; }
+  .toc li { margin: 4pt 0; }
+  .section { break-before: page; }
+  .keep { break-inside: avoid; }
+  .wave { font-size: 8.5pt; }
+  .source-title { break-after: avoid; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="eyebrow">Informe de firmware · ESP-IDF</div>
+  <h1>Firmware del emisor inductivo con ESP32-S3</h1>
+  <p class="subtitle">Guía de lectura del proyecto, recorrido de arranque, generación de PWM complementarias y preparación para sustentación.</p>
+  <div class="meta">
+    <p><strong>Proyecto:</strong> cargador_inductivo_prueba_concepto</p>
+    <p><strong>Base del análisis:</strong> implementación y configuración existentes en el workspace de VS Code.</p>
+    <p><strong>Alcance:</strong> documentar; no se modificaron el firmware ni sus archivos de configuración.</p>
+  </div>
+</section>
+
+<section class="section" id="indice">
+  <h2>Índice</h2>
+  <ol class="toc">
+    <li><a href="#resumen">Resumen de lo que hace el firmware</a></li>
+    <li><a href="#estructura">Estructura del proyecto</a></li>
+    <li><a href="#compilacion">Workspace, compilación y configuración ESP-IDF</a></li>
+    <li><a href="#arranque">Del arranque a los GPIO</a></li>
+    <li><a href="#pwm">Cómo se forman las señales y qué permanece activo</a></li>
+    <li><a href="#fuentes">Lectura línea por línea</a></li>
+    <li><a href="#sustentacion">Ajustes, medición y sustentación</a></li>
+  </ol>
+  <div class="callout">
+    <strong>Conclusión rápida:</strong> la configuración activa sí define GPIO4 y GPIO5 a 20 kHz. El controlador configura LEDC en modo de baja velocidad, resolución de 10 bits y duty 512/1024 (50 %). La segunda ruta GPIO usa inversión de salida. El código no programa tiempo muerto ni genera una captura de medición.
+  </div>
+</section>
+
+<section class="section" id="resumen">
+  <h2>1. Resumen de lo que hace el firmware</h2>
+  <table class="compact">
+    <thead><tr><th>Elemento</th><th>Valor observado</th><th>Dónde se decide</th></tr></thead>
+    <tbody>
+      <tr><td>Entrada ESP-IDF</td><td><code>app_main()</code></td><td><code>src/main.c:7</code></td></tr>
+      <tr><td>Periférico PWM</td><td>LEDC del ESP32-S3, temporizador 0, canal 0, modo de baja velocidad</td><td><code>src/main.c:13-14</code>; <code>components/pwm_driver/pwm_driver.c:15-20</code></td></tr>
+      <tr><td>Salidas</td><td>GPIO4 normal y GPIO5 invertida</td><td><code>include/app_config.h:3-4</code>; <code>src/main.c:10-11</code></td></tr>
+      <tr><td>Frecuencia y periodo</td><td>20 000 Hz; 50 µs por periodo</td><td><code>include/app_config.h:5</code></td></tr>
+      <tr><td>Resolución y duty</td><td>10 bits (1024 pasos); duty 512, equivalente al 50 %</td><td><code>components/pwm_driver/pwm_driver.c:17,34</code></td></tr>
+      <tr><td>Complementariedad</td><td>Una sola configuración de canal LEDC, enlazada a ambos GPIO; el segundo enrutamiento activa inversión</td><td><code>components/pwm_driver/pwm_driver.c:38-47</code></td></tr>
+      <tr><td>Tiempo muerto</td><td>No aparece configuración ni retardo de dead time</td><td>Controlador completo: <code>components/pwm_driver/pwm_driver.c</code></td></tr>
+    </tbody>
+  </table>
+  <p>La aplicación entrega dos niveles lógicos para el puente. El firmware no configura el pin de habilitación del L298N, no mide corriente ni tensión, y no incluye la etapa de potencia o la bobina en el código. Su estado eléctrico y el cableado deben confirmarse en el montaje.</p>
+</section>
+
+<section class="section" id="estructura">
+  <h2>2. Estructura del proyecto</h2>
+  <h3>Árbol de archivos relevantes</h3>
+  <pre>cargador_inductivo_prueba_concepto/
+├── .pio/
+│   └── build/                         (generado por PlatformIO; sin inventario)
+├── .vscode/
+│   ├── c_cpp_properties.json          (IntelliSense generado)
+│   ├── extensions.json                (recomendaciones de extensiones)
+│   └── launch.json                    (depuración PlatformIO; rutas locales)
+├── components/
+│   └── pwm_driver/
+│       ├── CMakeLists.txt              (registra el componente y dependencias)
+│       ├── pwm_driver.c                (valida y configura LEDC)
+│       └── include/
+│           └── pwm_driver.h            (tipo y prototipo públicos)
+├── docs/
+│   ├── Informe_firmware_emisor_inductivo.html (fuente editable de este informe)
+│   └── Informe_firmware_emisor_inductivo.pdf  (exportación)
+├── include/
+│   ├── README                          (propósito de los headers de aplicación)
+│   └── app_config.h                    (GPIO y frecuencia de la aplicación)
+├── lib/
+│   └── README                          (propósito de librerías privadas PlatformIO)
+├── src/
+│   ├── CMakeLists.txt                  (registra solamente main.c)
+│   ├── main.c                          (app_main y configuración del par PWM)
+│   └── main.cpp                        (plantilla Arduino; no se compila aquí)
+├── test/
+│   └── README                          (carpeta prevista para pruebas PlatformIO)
+├── CMakeLists.txt                      (entrada CMake de ESP-IDF)
+├── platformio.ini                      (placa, plataforma, framework y monitor)
+├── sdkconfig.esp32-s3-devkitc-1        (configuración ESP-IDF activa)
+├── sdkconfig.esp32-s3-devkitc-1.old    (respaldo anterior; no es la activa)
+└── .gitignore</pre>
+  <table class="compact">
+    <thead><tr><th>Carpeta</th><th>Contenido y papel</th><th>Relación con el resto</th></tr></thead>
+    <tbody>
+      <tr><td><code>src/</code></td><td>Aplicación. <code>main.c</code> contiene <code>app_main()</code>; <code>main.cpp</code> es un ejemplo de Arduino.</td><td>El CMake de esta carpeta compila explícitamente <code>main.c</code> y solicita el componente <code>pwm_driver</code>.</td></tr>
+      <tr><td><code>components/pwm_driver/</code></td><td>Componente ESP-IDF propio que valida argumentos y configura temporizador, canal y salidas LEDC.</td><td>Lo llama la aplicación mediante el contrato público de <code>include/pwm_driver.h</code>.</td></tr>
+      <tr><td><code>components/pwm_driver/include/</code></td><td>Header del componente: estructura de configuración y prototipo.</td><td>El CMake del componente publica este directorio a quien lo requiere.</td></tr>
+      <tr><td><code>include/</code></td><td>Configuración propia de la aplicación y README de propósito.</td><td><code>app_config.h</code> abastece los GPIO y la frecuencia a <code>main.c</code>.</td></tr>
+      <tr><td><code>lib/</code></td><td>Área prevista por PlatformIO para librerías privadas; solo se encuentra el README.</td><td>No contiene código que participe en la compilación presente.</td></tr>
+      <tr><td><code>test/</code></td><td>Área prevista para pruebas PlatformIO; solo se encuentra el README.</td><td>No hay pruebas propias listadas ni evidencia de que se ejecuten durante el arranque.</td></tr>
+      <tr><td><code>.vscode/</code></td><td>Recomendaciones, IntelliSense y perfiles de depuración.</td><td>Ayuda al editor; no sustituye <code>platformio.ini</code> ni los CMake del firmware.</td></tr>
+      <tr><td><code>.pio/</code></td><td>Directorio generado de PlatformIO; en este workspace existe <code>.pio/build/</code>.</td><td>Es área de artefactos/estado del IDE. El <code>build_dir</code> declarado apunta, sin embargo, fuera del proyecto.</td></tr>
+      <tr><td><code>docs/</code></td><td>Fuente y PDF del informe generado para esta solicitud.</td><td>No forma parte de las fuentes registradas para compilar el firmware.</td></tr>
+    </tbody>
+  </table>
+  <div class="callout warning"><strong>Distinción importante:</strong> que <code>src/main.cpp</code> esté presente no significa que se compile. <code>src/CMakeLists.txt:2</code> registra únicamente <code>main.c</code>; además, el framework configurado es ESP-IDF, no Arduino.</div>
+</section>
+
+<section class="section" id="compilacion">
+  <h2>3. Workspace, compilación y configuración ESP-IDF</h2>
+  <h3>Qué está declarado en el proyecto</h3>
+  <ul>
+    <li><code>platformio.ini</code> selecciona la plataforma <code>espressif32 @ 6.9.0</code>, la placa <code>esp32-s3-devkitc-1</code> y el framework <code>espidf</code>. El monitor se configura a 115200 baudios y se declara flash de 16 MB.</li>
+    <li>La raíz <code>CMakeLists.txt</code> delega la configuración al sistema de proyecto de ESP-IDF y nombra el proyecto <code>cargador_inductivo_prueba_concepto</code>.</li>
+    <li><code>src/CMakeLists.txt</code> registra <code>main.c</code>, agrega <code>../include</code> y declara dependencias privadas <code>pwm_driver</code> y <code>log</code>.</li>
+    <li><code>components/pwm_driver/CMakeLists.txt</code> registra <code>pwm_driver.c</code>, expone <code>include/</code> y declara los drivers LEDC y GPIO de ESP-IDF como dependencias.</li>
+    <li><code>sdkconfig.esp32-s3-devkitc-1</code> se identifica como configuración de ESP-IDF 5.3.1, objetivo <code>esp32s3</code>, flash 16 MB, optimización de depuración, consola UART a 115200 y tick de FreeRTOS a 100 Hz. La configuración de LEDC utilizada por la aplicación (modo, timer, resolución, frecuencia/duty) está en el código C; no en esos parámetros generales de sdkconfig.</li>
+  </ul>
+  <h3>Qué depende del entorno local</h3>
+  <ul>
+    <li><code>platformio.ini:2</code> fija el directorio de compilación a <code>C:/Users/USUARIO/pio-build/cargador</code>, fuera del proyecto. Esa ruta es específica de esta máquina.</li>
+    <li>La configuración de IntelliSense en <code>.vscode/c_cpp_properties.json</code> contiene rutas absolutas locales al workspace, al paquete ESP-IDF <code>framework-espidf@3.50301.0</code> y a la carpeta de build. El propio archivo avisa que es autogenerado y que se configure por <code>platformio.ini</code>.</li>
+    <li><code>.vscode/launch.json</code> apunta a un ELF en la ruta local de build y a un toolchain Xtensa instalado localmente. Es una configuración de depuración del IDE, no selección de dependencias portable.</li>
+    <li>La raíz CMake lee <code>IDF_PATH</code> del entorno. En el shell de inspección esa variable no estaba definida; el framework instalado por PlatformIO existe en la máquina. Por tanto, una invocación CMake directa fuera de PlatformIO necesita que <code>IDF_PATH</code> se defina correctamente.</li>
+    <li>La versión de IDF y toolchain realmente disponible queda ligada a la instalación local de PlatformIO y a los paquetes instalados. El header de <code>sdkconfig</code> indica IDF 5.3.1; no codifica por sí solo las rutas de instalación.</li>
+  </ul>
+  <div class="callout"><strong>Respaldo:</strong> <code>sdkconfig.esp32-s3-devkitc-1.old</code> también apunta a ESP32-S3, pero declara flash de 2 MB; la configuración actual declara 16 MB. Es un archivo anterior y no debe confundirse con la configuración activa que coincide con <code>platformio.ini</code>.</div>
+  <h3>Archivos de workspace</h3>
+  <p><code>.vscode/extensions.json</code> recomienda PlatformIO IDE. <code>c_cpp_properties.json</code> alimenta la comprensión de C/C++ del editor y el indexado, no cambia el binario. <code>launch.json</code> define perfiles de depuración PlatformIO. Ninguno introduce una segunda implementación PWM.</p>
+</section>
+
+<section class="section" id="arranque">
+  <h2>4. Del arranque a los GPIO</h2>
+  <h3>Recorrido real</h3>
+  <ol>
+    <li>Tras el arranque del sistema ESP-IDF, el runtime invoca <code>app_main()</code>, punto de entrada de la aplicación en <code>src/main.c:7</code>. No hay <code>main()</code> propio en el firmware activo.</li>
+    <li><code>app_main()</code> forma el <code>pwm_pair_config_t</code> con GPIO y frecuencia de <code>app_config.h</code>, timer LEDC 0 y canal LEDC 0 (<code>src/main.c:9-15</code>).</li>
+    <li>La llamada <code>pwm_pair_start(&amp;config)</code> transfiere el control al driver (<code>src/main.c:17</code>).</li>
+    <li>El driver rechaza puntero nulo, frecuencia cero, GPIO no apto como salida o dos GPIO iguales (<code>components/pwm_driver/pwm_driver.c:8-13</code>).</li>
+    <li>Configura el timer LEDC en baja velocidad, resolución de 10 bits y la frecuencia recibida; <code>LEDC_AUTO_CLK</code> solicita al SDK seleccionar una fuente compatible (<code>components/pwm_driver/pwm_driver.c:15-25</code>).</li>
+    <li>Configura el canal 0 con duty 512 y hpoint 0, primero en GPIO normal y luego en el GPIO invertido (<code>components/pwm_driver/pwm_driver.c:28-47</code>).</li>
+    <li>Si la inicialización falla, <code>app_main()</code> escribe un error y retorna (<code>src/main.c:19-22</code>). Si tiene éxito, imprime la frecuencia/GPIO y retorna después del log (<code>src/main.c:24-28</code>).</li>
+  </ol>
+  <h3>Diagrama de llamadas</h3>
+  <pre>Arranque ESP-IDF
+    └── app_main()                                      src/main.c:7
+        ├── construye pwm_pair_config_t                src/main.c:9-15
+        └── pwm_pair_start(&amp;config)                    src/main.c:17
+            ├── valida entradas                        pwm_driver.c:8-13
+            ├── ledc_timer_config(&amp;timer)              pwm_driver.c:15-25
+            ├── ledc_channel_config(GPIO4, duty=512)    pwm_driver.c:28-41
+            └── ledc_channel_config(GPIO5, invertido)  pwm_driver.c:43-51
+        ├── error: ESP_LOGE y retorno                   src/main.c:19-22
+        └── éxito: ESP_LOGI y retorno                   src/main.c:24-28</pre>
+  <p>La ruta observada usa GPIO4 y GPIO5, 20 kHz y 50 %; no son supuestos de versiones anteriores: se leen directamente de <code>include/app_config.h:3-5</code> y <code>components/pwm_driver/pwm_driver.c:34</code>.</p>
+</section>
+
+<section class="section" id="pwm">
+  <h2>5. Cómo se forman las señales y qué permanece activo</h2>
+  <h3>Temporizador, reloj y resolución</h3>
+  <p>El periférico es <strong>LEDC</strong>, configurado en <code>LEDC_LOW_SPEED_MODE</code> y vinculado al timer 0 / canal 0. La resolución se fija en <code>LEDC_TIMER_10_BIT</code>: <code>2^10 = 1024</code> posiciones de duty por periodo. La estructura de timer recibe 20 000 Hz y <code>LEDC_AUTO_CLK</code> (<code>components/pwm_driver/pwm_driver.c:15-20</code>).</p>
+  <p>El firmware <strong>no elige explícitamente</strong> APB, XTAL u otra fuente: pide selección automática. El driver ESP-IDF instalado (5.3.1 según el sdkconfig del proyecto) busca una fuente/divisor que pueda alcanzar la combinación de frecuencia y resolución; qué fuente concreta se usa es una decisión del SDK para ese SoC/build, no un valor fijado en este código. La relación conceptual del temporizador es <code>f_pwm = f_reloj / (divisor × 2^resolución)</code>.</p>
+  <h3>Cálculo del ciclo útil</h3>
+  <p>El campo <code>.duty = 512</code> se configura con resolución de 10 bits. Para el rango empleado, 512 de 1024 pasos da:</p>
+  <pre>Duty = 512 / 1024 × 100 % = 50 %
+Periodo = 1 / 20 000 Hz = 0,00005 s = 50 µs
+Tiempo alto ideal en GPIO4 = 50 µs × 0,50 = 25 µs
+Tiempo bajo ideal en GPIO4 = 50 µs − 25 µs = 25 µs</pre>
+  <p><code>hpoint = 0</code> fija el punto de inicio del pulso al comienzo de la cuenta del periodo. Si cambia duty, cambia la fracción alta/baja; si cambia la frecuencia, cambia periodo y duraciones absolutas, no la proporción, mientras el duty siga en 512/1024.</p>
+  <h3>Segunda señal e inversión</h3>
+  <p>El código no configura dos canales LEDC independientes. Configura una vez el canal 0 y después reutiliza la misma estructura para asociar ese mismo canal a GPIO5, marcando <code>output.flags.output_invert = 1</code> (<code>components/pwm_driver/pwm_driver.c:43-47</code>). El driver LEDC del SDK conecta la salida del canal a la matriz GPIO y pasa este flag como inversión de esa ruta; por eso GPIO5 es la polaridad lógica opuesta de GPIO4. Se trata de inversión de salida por hardware/matriz GPIO, no de una segunda señal generada mediante software.</p>
+  <div class="callout warning"><strong>Sin dead time:</strong> no hay campo, API de dead-time, retardo ni mecanismo de interbloqueo en los archivos propios examinados. La inversión lógica ideal hace que una salida esté alta cuando la otra está baja, pero eso no constituye un tiempo muerto programado. El firmware tampoco compensa retardos de propagación del driver, del puente o del cableado.</div>
+  <h3>Qué ocurre después de la inicialización</h3>
+  <p>LEDC mantiene los pulsos usando el timer y la salida del periférico: la CPU no necesita ejecutar un <code>loop()</code>, interrupción o tarea periódica para sostener la PWM. Cuando <code>app_main()</code> retorna tras iniciar LEDC, el resto del sistema sigue bajo ESP-IDF/FreeRTOS, pero no hay otra rutina de aplicación en este proyecto que vuelva a programar el duty. Un reset, reconfiguración del periférico o cambio de alimentación sí altera o detiene la salida.</p>
+  <h3>Errores y mensajes serie</h3>
+  <ul>
+    <li>Argumentos inválidos retornan <code>ESP_ERR_INVALID_ARG</code> (<code>pwm_driver.c:8-13</code>).</li>
+    <li>Errores de <code>ledc_timer_config()</code> o de la primera <code>ledc_channel_config()</code> se propagan sin traducirse dentro del componente (<code>pwm_driver.c:23-26,38-41</code>).</li>
+    <li>Si falla la segunda configuración, el código intenta detener el canal y reiniciar GPIO normal antes de devolver el error (<code>pwm_driver.c:47-53</code>).</li>
+    <li>La aplicación reporta el error con <code>ESP_LOGE</code> y <code>esp_err_to_name()</code>; no intenta reintento ni reporta éxito después de un error (<code>src/main.c:19-22</code>).</li>
+    <li>En caso de éxito se emite un <code>ESP_LOGI</code>. El texto esperado es <code>PWM configurada: 20000 Hz, GPIO4 normal y GPIO5 invertido</code>. En error, el texto comienza <code>Error al iniciar PWM:</code>, seguido del nombre simbólico del error. El formato del monitor puede anteponer tiempo y etiqueta <code>pwm_demo</code>.</li>
+    <li><code>platformio.ini</code> y la configuración activa fijan UART a 115200 baudios; el firmware no inicializa UART de forma manual en sus fuentes propias.</li>
+  </ul>
+</section>
+
+<section class="section" id="fuentes">
+  <h2>6. Lectura línea por línea</h2>
+  <p>Se recorren todos los archivos de código propio presentes. Los números corresponden a las líneas del workspace inspeccionado. Los archivos autogenerados de ESP-IDF/PlatformIO no son fuentes propias del firmware.</p>
+
+  <h3 class="source-title"><code>src/main.c</code> — punto de entrada y control de errores</h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">#include "app_config.h"</td><td>Importa macros con GPIO y frecuencia de la aplicación; modificar esos macros cambia los parámetros que se pasan al driver.</td></tr>
+      <tr><td>2</td><td class="code">#include "esp_log.h"</td><td>Declara el sistema de logs ESP-IDF usado para informar éxito o fallo por la consola configurada.</td></tr>
+      <tr><td>3</td><td class="code">#include "pwm_driver.h"</td><td>Incluye el tipo <code>pwm_pair_config_t</code> y la función del componente que inicializa las salidas.</td></tr>
+      <tr><td>4</td><td class="code">&nbsp;</td><td>Línea en blanco: separa inclusiones de declaraciones.</td></tr>
+      <tr><td>5</td><td class="code">static const char *const TAG = "pwm_demo";</td><td>Etiqueta constante del módulo para identificar estos mensajes en el monitor.</td></tr>
+      <tr><td>6</td><td class="code">&nbsp;</td><td>Línea en blanco que separa la etiqueta de la función.</td></tr>
+      <tr><td>7</td><td class="code">void app_main(void)</td><td>Entrada de la aplicación ESP-IDF. El runtime del framework la llama después del arranque.</td></tr>
+      <tr><td>8</td><td class="code">{</td><td>Abre el bloque de la función.</td></tr>
+      <tr><td>9</td><td class="code">const pwm_pair_config_t config = {</td><td>Crea una configuración inmutable para la llamada. Su tipo declara dos GPIO, frecuencia, timer y canal.</td></tr>
+      <tr><td>10</td><td class="code">.gpio_normal = APP_PWM_A_GPIO,</td><td>Asigna GPIO4 a la salida directa a través de la macro de configuración.</td></tr>
+      <tr><td>11</td><td class="code">.gpio_inverted = APP_PWM_B_GPIO,</td><td>Asigna GPIO5 a la ruta cuya polaridad se invierte dentro del driver.</td></tr>
+      <tr><td>12</td><td class="code">.frequency_hz = APP_PWM_FREQUENCY_HZ,</td><td>Entrega 20 000 Hz al timer; cambiar la macro modifica la frecuencia pedida al periférico.</td></tr>
+      <tr><td>13</td><td class="code">.timer = LEDC_TIMER_0,</td><td>Selecciona el timer LEDC 0 al que se vincula el canal.</td></tr>
+      <tr><td>14</td><td class="code">.channel = LEDC_CHANNEL_0,</td><td>Selecciona el canal LEDC 0, que será enrutado a ambas patillas.</td></tr>
+      <tr><td>15</td><td class="code">};</td><td>Cierra e inicializa la estructura con los campos designados.</td></tr>
+      <tr><td>16</td><td class="code">&nbsp;</td><td>Línea en blanco que separa datos y llamada.</td></tr>
+      <tr><td>17</td><td class="code">const esp_err_t result = pwm_pair_start(&amp;config);</td><td>Llama al controlador y conserva su código de resultado. Si retorna <code>ESP_OK</code>, la inicialización terminó bien.</td></tr>
+      <tr><td>18</td><td class="code">&nbsp;</td><td>Línea en blanco anterior a la rama de error.</td></tr>
+      <tr><td>19–22</td><td class="code">if (result != ESP_OK) {<br>    ESP_LOGE(TAG, "Error al iniciar PWM: %s", esp_err_to_name(result));<br>    return;<br>}</td><td>Una sola rama de error: convierte el código en nombre legible, lo registra con nivel error y termina <code>app_main()</code> sin emitir el mensaje de éxito. Las llaves delimitan la rama.</td></tr>
+      <tr><td>23</td><td class="code">&nbsp;</td><td>Línea en blanco antes del mensaje de éxito.</td></tr>
+      <tr><td>24–27</td><td class="code">ESP_LOGI(TAG, "PWM configurada: %lu Hz, GPIO%d normal y GPIO%d invertido",<br>         (unsigned long)config.frequency_hz,<br>         config.gpio_normal,<br>         config.gpio_inverted);</td><td>Registra los valores configurados. El cast a <code>unsigned long</code> corresponde al formato <code>%lu</code>; los dos enteros sustituyen los campos <code>%d</code>. El texto no es medición eléctrica, sino confirmación de configuración.</td></tr>
+      <tr><td>28</td><td class="code">}</td><td>Cierra <code>app_main()</code>. Al retornar, el periférico LEDC ya inicializado mantiene la PWM sin un bucle de CPU.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>src/main.cpp</code> — plantilla inactiva</h3>
+  <p>Este archivo está presente, pero no forma parte de los fuentes compilados: <code>src/CMakeLists.txt:2</code> enumera solamente <code>main.c</code>. Es un esqueleto Arduino, no la entrada ni el lazo del firmware descrito.</p>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">#include &lt;Arduino.h&gt;</td><td>Incluiría la API de Arduino si este archivo se compilara con ese framework; <code>platformio.ini</code> selecciona ESP-IDF.</td></tr>
+      <tr><td>2</td><td class="code">&nbsp;</td><td>Línea en blanco.</td></tr>
+      <tr><td>3</td><td class="code">// put function declarations here:</td><td>Comentario de plantilla que anuncia declaraciones.</td></tr>
+      <tr><td>4</td><td class="code">int myFunction(int, int);</td><td>Declara una función de ejemplo que suma dos enteros; no participa en el firmware activo.</td></tr>
+      <tr><td>5</td><td class="code">&nbsp;</td><td>Línea en blanco.</td></tr>
+      <tr><td>6</td><td class="code">void setup() {</td><td>Gancho de inicialización de Arduino, si se usara ese framework.</td></tr>
+      <tr><td>7</td><td class="code">// put your setup code here, to run once:</td><td>Comentario de plantilla dentro de <code>setup()</code>.</td></tr>
+      <tr><td>8</td><td class="code">int result = myFunction(2, 3);</td><td>Ejemplo de llamada local; calcula 5, pero no configura nada ni imprime.</td></tr>
+      <tr><td>9</td><td class="code">}</td><td>Cierra el bloque de <code>setup()</code>.</td></tr>
+      <tr><td>10</td><td class="code">&nbsp;</td><td>Línea en blanco.</td></tr>
+      <tr><td>11</td><td class="code">void loop() {</td><td>Gancho de ciclo continuo Arduino. Está vacío y no forma parte del arranque ESP-IDF.</td></tr>
+      <tr><td>12</td><td class="code">// put your main code here, to run repeatedly:</td><td>Comentario de plantilla.</td></tr>
+      <tr><td>13</td><td class="code">}</td><td>Cierra el bloque vacío de <code>loop()</code>.</td></tr>
+      <tr><td>14</td><td class="code">&nbsp;</td><td>Línea en blanco.</td></tr>
+      <tr><td>15</td><td class="code">// put function definitions here:</td><td>Comentario que presenta la definición de ejemplo.</td></tr>
+      <tr><td>16</td><td class="code">int myFunction(int x, int y) {</td><td>Define la función de suma con dos parámetros enteros.</td></tr>
+      <tr><td>17</td><td class="code">return x + y;</td><td>Devuelve la suma de los argumentos.</td></tr>
+      <tr><td>18</td><td class="code">}</td><td>Cierra la función de ejemplo.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>components/pwm_driver/pwm_driver.c</code> — implementación LEDC</h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">#include "pwm_driver.h"</td><td>Importa la declaración de la función, tipos LEDC y tipo de error usados por la implementación.</td></tr>
+      <tr><td>2</td><td class="code">&nbsp;</td><td>Línea en blanco.</td></tr>
+      <tr><td>3</td><td class="code">#include &lt;stddef.h&gt;</td><td>Proporciona <code>NULL</code> para validar el puntero recibido.</td></tr>
+      <tr><td>4</td><td class="code">#include "driver/gpio.h"</td><td>Proporciona la macro de validación de salida GPIO y <code>gpio_reset_pin()</code>.</td></tr>
+      <tr><td>5</td><td class="code">&nbsp;</td><td>Línea en blanco entre dependencias y función pública.</td></tr>
+      <tr><td>6</td><td class="code">esp_err_t pwm_pair_start(const pwm_pair_config_t *config)</td><td>Define la función pública que recibe la configuración por puntero y devuelve resultado ESP-IDF.</td></tr>
+      <tr><td>7</td><td class="code">{</td><td>Abre el bloque de la función.</td></tr>
+      <tr><td>8–13</td><td class="code">if (config == NULL || config-&gt;frequency_hz == 0 ||<br>    !GPIO_IS_VALID_OUTPUT_GPIO(config-&gt;gpio_normal) ||<br>    !GPIO_IS_VALID_OUTPUT_GPIO(config-&gt;gpio_inverted) ||<br>    config-&gt;gpio_normal == config-&gt;gpio_inverted) {<br>    return ESP_ERR_INVALID_ARG;<br>}</td><td>Una sola validación de entrada: no permite configuración inexistente, frecuencia nula, pines que no sean salida o repetir el mismo pin. Ante cualquier caso inválido devuelve el error antes de tocar LEDC.</td></tr>
+      <tr><td>14</td><td class="code">&nbsp;</td><td>Línea en blanco después de la validación.</td></tr>
+      <tr><td>15</td><td class="code">const ledc_timer_config_t timer = {</td><td>Crea la configuración del temporizador LEDC del SDK.</td></tr>
+      <tr><td>16</td><td class="code">.speed_mode = LEDC_LOW_SPEED_MODE,</td><td>Selecciona el modo de baja velocidad del periférico; el ESP32-S3 utiliza el modo LEDC de baja velocidad para este caso.</td></tr>
+      <tr><td>17</td><td class="code">.duty_resolution = LEDC_TIMER_10_BIT,</td><td>Ordena 10 bits de resolución de duty: 1024 pasos posibles por periodo.</td></tr>
+      <tr><td>18</td><td class="code">.timer_num = config-&gt;timer,</td><td>Usa el timer elegido por la aplicación (0).</td></tr>
+      <tr><td>19</td><td class="code">.freq_hz = config-&gt;frequency_hz,</td><td>Pide al SDK la frecuencia suministrada (20 kHz). Una frecuencia fuera de capacidad puede causar error de configuración.</td></tr>
+      <tr><td>20</td><td class="code">.clk_cfg = LEDC_AUTO_CLK,</td><td>Solicita al driver LEDC escoger automáticamente una fuente/divisor compatible; no fuerza una fuente de reloj concreta.</td></tr>
+      <tr><td>21</td><td class="code">};</td><td>Cierra la estructura de timer.</td></tr>
+      <tr><td>22</td><td class="code">&nbsp;</td><td>Línea en blanco antes de aplicar la configuración.</td></tr>
+      <tr><td>23</td><td class="code">esp_err_t result = ledc_timer_config(&amp;timer);</td><td>Llama a la API ESP-IDF que programa el timer y su periodo/frecuencia; guarda el código devuelto.</td></tr>
+      <tr><td>24–26</td><td class="code">if (result != ESP_OK) {<br>    return result;<br>}</td><td>Propaga el error de timer sin continuar a la configuración de los canales.</td></tr>
+      <tr><td>27</td><td class="code">&nbsp;</td><td>Línea en blanco entre timer y canal.</td></tr>
+      <tr><td>28</td><td class="code">ledc_channel_config_t output = {</td><td>Prepara la estructura que configura canal LEDC, salida GPIO, duty y fase inicial.</td></tr>
+      <tr><td>29</td><td class="code">.gpio_num = config-&gt;gpio_normal,</td><td>En esta primera llamada enruta el canal a GPIO4 sin invertir.</td></tr>
+      <tr><td>30</td><td class="code">.speed_mode = LEDC_LOW_SPEED_MODE,</td><td>Debe coincidir con el modo usado al crear el timer.</td></tr>
+      <tr><td>31</td><td class="code">.channel = config-&gt;channel,</td><td>Selecciona el canal LEDC 0 compartido por ambas rutas GPIO.</td></tr>
+      <tr><td>32</td><td class="code">.intr_type = LEDC_INTR_DISABLE,</td><td>Deshabilita interrupciones del canal; el programa no usa una ISR para cada ciclo PWM.</td></tr>
+      <tr><td>33</td><td class="code">.timer_sel = config-&gt;timer,</td><td>Vincula canal 0 con timer 0, que establece la frecuencia y resolución.</td></tr>
+      <tr><td>34</td><td class="code">.duty = 512, // 50 % de los 1024 pasos del periodo.</td><td>Fija el comparador de duty a 512; con 10 bits representa 512/1024 = 50 %. Cambiarlo cambia la proporción alto/bajo.</td></tr>
+      <tr><td>35</td><td class="code">.hpoint = 0,</td><td>Coloca el inicio del pulso en el punto cero del timer. Cambiarlo desplazaría la fase temporal respecto del periodo.</td></tr>
+      <tr><td>36</td><td class="code">};</td><td>Cierra la inicialización del canal.</td></tr>
+      <tr><td>37</td><td class="code">&nbsp;</td><td>Línea en blanco antes de configurar la primera salida.</td></tr>
+      <tr><td>38</td><td class="code">result = ledc_channel_config(&amp;output);</td><td>La API programa el duty, enlaza el canal al timer y conecta su señal al GPIO configurado.</td></tr>
+      <tr><td>39–41</td><td class="code">if (result != ESP_OK) {<br>    return result;<br>}</td><td>Si falla la primera ruta, devuelve el error; todavía no solicita la segunda.</td></tr>
+      <tr><td>42</td><td class="code">&nbsp;</td><td>Línea en blanco que separa las dos configuraciones de GPIO.</td></tr>
+      <tr><td>43</td><td class="code">// Envía la misma señal al segundo GPIO, con polaridad invertida.</td><td>Explica la intención: reutilizar la salida LEDC con polaridad opuesta en el segundo pin.</td></tr>
+      <tr><td>44</td><td class="code">output.gpio_num = config-&gt;gpio_inverted;</td><td>Cambia el GPIO destino de la estructura a GPIO5; no crea un segundo canal.</td></tr>
+      <tr><td>45</td><td class="code">output.flags.output_invert = 1;</td><td>Activa la inversión de la salida LEDC en la ruta al segundo GPIO mediante la matriz GPIO del SoC.</td></tr>
+      <tr><td>46</td><td class="code">&nbsp;</td><td>Línea en blanco antes de aplicar la segunda ruta.</td></tr>
+      <tr><td>47</td><td class="code">result = ledc_channel_config(&amp;output);</td><td>Vuelve a invocar la API para asociar el canal 0 a GPIO5 con la inversión habilitada.</td></tr>
+      <tr><td>48–52</td><td class="code">if (result != ESP_OK) {<br>    ledc_stop(LEDC_LOW_SPEED_MODE, config-&gt;channel, 0);<br>    gpio_reset_pin(config-&gt;gpio_normal);<br>}</td><td>Si falla la segunda ruta, intenta detener el canal y restablecer el GPIO normal, y conserva el error en <code>result</code>. No hay log en este componente ni reintento.</td></tr>
+      <tr><td>53</td><td class="code">return result;</td><td>Devuelve <code>ESP_OK</code> o el código recibido de las APIs LEDC.</td></tr>
+      <tr><td>54</td><td class="code">}</td><td>Cierra la función.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>components/pwm_driver/include/pwm_driver.h</code> — interfaz del componente</h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">#pragma once</td><td>Evita incluir dos veces este header en una misma unidad de compilación.</td></tr>
+      <tr><td>2</td><td class="code">&nbsp;</td><td>Línea en blanco.</td></tr>
+      <tr><td>3</td><td class="code">#include &lt;stdint.h&gt;</td><td>Define <code>uint32_t</code>, usado para la frecuencia.</td></tr>
+      <tr><td>4</td><td class="code">#include "driver/ledc.h"</td><td>Da acceso a tipos LEDC de timer, canal y configuraciones del SDK.</td></tr>
+      <tr><td>5</td><td class="code">#include "esp_err.h"</td><td>Define <code>esp_err_t</code> y códigos como <code>ESP_OK</code>.</td></tr>
+      <tr><td>6</td><td class="code">&nbsp;</td><td>Línea en blanco antes del tipo público.</td></tr>
+      <tr><td>7</td><td class="code">typedef struct {</td><td>Empieza una estructura pública para separar parámetros de aplicación de implementación.</td></tr>
+      <tr><td>8</td><td class="code">int gpio_normal;</td><td>GPIO que recibe polaridad normal.</td></tr>
+      <tr><td>9</td><td class="code">int gpio_inverted;</td><td>GPIO que recibe polaridad invertida.</td></tr>
+      <tr><td>10</td><td class="code">uint32_t frequency_hz;</td><td>Frecuencia pedida al timer LEDC en hertz.</td></tr>
+      <tr><td>11</td><td class="code">ledc_timer_t timer;</td><td>Identificador del temporizador LEDC.</td></tr>
+      <tr><td>12</td><td class="code">ledc_channel_t channel;</td><td>Identificador del canal LEDC.</td></tr>
+      <tr><td>13</td><td class="code">} pwm_pair_config_t;</td><td>Cierra y nombra el tipo de configuración.</td></tr>
+      <tr><td>14</td><td class="code">&nbsp;</td><td>Línea en blanco antes del contrato de la función.</td></tr>
+      <tr><td>15</td><td class="code">// Inicia dos salidas complementarias con un ciclo útil del 50 %.</td><td>Documenta la intención y condición de duty fija de esta implementación.</td></tr>
+      <tr><td>16</td><td class="code">esp_err_t pwm_pair_start(const pwm_pair_config_t *config);</td><td>Declara la función de inicialización; el resultado permite al llamador detectar fallos.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>include/app_config.h</code> — parámetros de la aplicación</h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">#pragma once</td><td>Evita inclusiones múltiples del header.</td></tr>
+      <tr><td>2</td><td class="code">&nbsp;</td><td>Línea en blanco que separa protección y macros.</td></tr>
+      <tr><td>3</td><td class="code">#define APP_PWM_A_GPIO 4</td><td>Selecciona GPIO4 como salida normal. Cambiar el valor afecta el pin de la primera ruta.</td></tr>
+      <tr><td>4</td><td class="code">#define APP_PWM_B_GPIO 5</td><td>Selecciona GPIO5 como salida invertida. Debe ser un GPIO de salida distinto del primero.</td></tr>
+      <tr><td>5</td><td class="code">#define APP_PWM_FREQUENCY_HZ 20000U</td><td>Solicita 20 kHz al timer. El sufijo <code>U</code> hace que la constante sea unsigned.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="section">
+  <h2>6.1 Archivos de compilación y configuración, línea por línea</h2>
+  <h3 class="source-title"><code>platformio.ini</code></h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">[platformio]</td><td>Sección de opciones globales de PlatformIO.</td></tr>
+      <tr><td>2</td><td class="code">build_dir = C:/Users/USUARIO/pio-build/cargador</td><td>Fija una carpeta absoluta, fuera del workspace, para productos de compilación. Debe ajustarse en otra máquina.</td></tr>
+      <tr><td>3</td><td class="code">&nbsp;</td><td>Línea en blanco separadora.</td></tr>
+      <tr><td>4</td><td class="code">[env:esp32-s3-devkitc-1]</td><td>Declara el entorno de compilación con nombre correspondiente a la placa.</td></tr>
+      <tr><td>5</td><td class="code">platform = espressif32 @ 6.9.0</td><td>Selecciona y fija la versión de la plataforma Espressif32 de PlatformIO.</td></tr>
+      <tr><td>6</td><td class="code">board = esp32-s3-devkitc-1</td><td>Selecciona el perfil de placa; informa a PlatformIO de las propiedades del objetivo.</td></tr>
+      <tr><td>7</td><td class="code">framework = espidf</td><td>Selecciona ESP-IDF; por ello la aplicación usa <code>app_main()</code>, no los ganchos Arduino.</td></tr>
+      <tr><td>8</td><td class="code">monitor_speed = 115200</td><td>Configura la velocidad del monitor serie de PlatformIO.</td></tr>
+      <tr><td>9</td><td class="code">board_upload.flash_size = 16MB</td><td>Declara 16 MB para carga según el perfil; coincide con la opción activa de sdkconfig.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>CMakeLists.txt</code> — raíz</h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">cmake_minimum_required(VERSION 3.16.0)</td><td>Exige CMake 3.16.0 o posterior.</td></tr>
+      <tr><td>2</td><td class="code">include($ENV{IDF_PATH}/tools/cmake/project.cmake)</td><td>Carga las reglas de proyecto que vienen con ESP-IDF desde la variable local <code>IDF_PATH</code>.</td></tr>
+      <tr><td>3</td><td class="code">project(cargador_inductivo_prueba_concepto)</td><td>Declara el nombre del proyecto CMake/ESP-IDF.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>src/CMakeLists.txt</code></h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">idf_component_register(</td><td>Invoca el macro ESP-IDF para registrar esta carpeta como componente.</td></tr>
+      <tr><td>2</td><td class="code">SRCS "main.c"</td><td>Registra <code>main.c</code> como fuente. No registra <code>main.cpp</code>.</td></tr>
+      <tr><td>3</td><td class="code">INCLUDE_DIRS "../include"</td><td>Agrega al componente el directorio de headers de aplicación.</td></tr>
+      <tr><td>4</td><td class="code">PRIV_REQUIRES pwm_driver log</td><td>Declara dependencias privadas del componente PWM y del servicio de logs.</td></tr>
+      <tr><td>5</td><td class="code">)</td><td>Cierra la invocación de registro.</td></tr>
+    </tbody>
+  </table>
+
+  <h3 class="source-title"><code>components/pwm_driver/CMakeLists.txt</code></h3>
+  <table class="listing">
+    <thead><tr><th>Línea</th><th>Código</th><th>Explicación</th></tr></thead><tbody>
+      <tr><td>1</td><td class="code">idf_component_register(</td><td>Registra el componente propio del controlador.</td></tr>
+      <tr><td>2</td><td class="code">SRCS "pwm_driver.c"</td><td>Compila la implementación C del driver.</td></tr>
+      <tr><td>3</td><td class="code">INCLUDE_DIRS "include"</td><td>Publica el header propio del componente para los dependientes.</td></tr>
+      <tr><td>4</td><td class="code">REQUIRES esp_driver_ledc</td><td>Declara dependencia pública del driver LEDC de ESP-IDF.</td></tr>
+      <tr><td>5</td><td class="code">PRIV_REQUIRES esp_driver_gpio</td><td>Declara dependencia privada del driver GPIO que la implementación incluye.</td></tr>
+      <tr><td>6</td><td class="code">)</td><td>Cierra la declaración del componente.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Configuración ESP-IDF activa y workspace</h3>
+  <p><code>sdkconfig.esp32-s3-devkitc-1</code> es un archivo generado por ESP-IDF. Sus opciones relevantes, con la línea real del archivo, son:</p>
+  <table class="compact">
+    <thead><tr><th>Archivo y línea</th><th>Directiva</th><th>Qué determina</th></tr></thead>
+    <tbody>
+      <tr><td><code>sdkconfig.esp32-s3-devkitc-1:3</code></td><td>ESP-IDF 5.3.1</td><td>Versión que identifica la cabecera de la configuración generada; el paquete local de PlatformIO contiene ese framework.</td></tr>
+      <tr><td><code>sdkconfig.esp32-s3-devkitc-1:360,362</code></td><td><code>CONFIG_IDF_TARGET="esp32s3"</code>, <code>CONFIG_IDF_TARGET_ESP32S3=y</code></td><td>Objetivo de compilación ESP32-S3.</td></tr>
+      <tr><td><code>sdkconfig.esp32-s3-devkitc-1:507</code></td><td><code>CONFIG_ESPTOOLPY_FLASHSIZE="16MB"</code></td><td>Tamaño de flash configurado, coincidente con <code>platformio.ini:9</code>.</td></tr>
+      <tr><td><code>sdkconfig.esp32-s3-devkitc-1:534</code></td><td><code>CONFIG_COMPILER_OPTIMIZATION_DEBUG=y</code></td><td>Selección de optimización orientada a depuración del proyecto ESP-IDF.</td></tr>
+      <tr><td><code>sdkconfig.esp32-s3-devkitc-1:1101</code></td><td><code>CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200</code></td><td>Velocidad UART de consola ESP-IDF.</td></tr>
+      <tr><td><code>sdkconfig.esp32-s3-devkitc-1:1282</code></td><td><code>CONFIG_FREERTOS_HZ=100</code></td><td>Frecuencia del tick de FreeRTOS; no establece la frecuencia PWM.</td></tr>
+    </tbody>
+  </table>
+  <p>La caché de la compilación local confirma <code>IDF_TARGET=esp32s3</code> y selecciona este <code>sdkconfig.esp32-s3-devkitc-1</code> (<code>CMakeCache.txt:311,347</code>). La elección de placa/framework se declara en <code>platformio.ini</code>; los parámetros LEDC concretos se establecen al ejecutar el código. El respaldo <code>sdkconfig.esp32-s3-devkitc-1.old:507</code> declara 2 MB de flash y no es la configuración activa.</p>
+  <p>Los JSON de <code>.vscode/</code> son configuración de editor y depuración. <code>c_cpp_properties.json</code> es autogenerado y contiene <code>includePath</code> y compilador con rutas locales; <code>launch.json</code> referencia el ELF y toolchain de esa máquina; <code>extensions.json</code> recomienda PlatformIO IDE. No son directivas que configuren los pines ni la forma de onda.</p>
+</section>
+
+<section class="section" id="sustentacion">
+  <h2>7. Ajustes, medición y sustentación</h2>
+  <h3>Dónde cambiar parámetros</h3>
+  <table class="compact">
+    <thead><tr><th>Ajuste</th><th>Lugar actual</th><th>Qué cambia</th><th>Qué verificar en osciloscopio/analizador</th></tr></thead>
+    <tbody>
+      <tr><td>Frecuencia</td><td><code>include/app_config.h:5</code>, <code>APP_PWM_FREQUENCY_HZ</code></td><td>Cambia la frecuencia pedida y, por tanto, el periodo. El controlador debe poder generar esa combinación con 10 bits y reloj automático.</td><td>Medir periodo/frecuencia de ambos GPIO, estabilidad y que no haya error de configuración en el log.</td></tr>
+      <tr><td>Ciclo útil</td><td><code>components/pwm_driver/pwm_driver.c:34</code>, <code>.duty = 512</code></td><td>Este valor es fijo dentro del controlador, no un campo de <code>pwm_pair_config_t</code>. Con 10 bits, cambiar 512 cambia la fracción de tiempo alta y baja.</td><td>Medir duty de ambos: idealmente son opuestos y conservan la frecuencia; no asumir que invertirlos crea dead time.</td></tr>
+      <tr><td>GPIO de salida</td><td><code>include/app_config.h:3-4</code></td><td>Cambia los pines solicitados para las rutas normal e invertida. Deben ser distintos y salidas válidas en el ESP32-S3/placa concreta.</td><td>Comprobar el pin físico del módulo, niveles 3,3 V, polaridad y que el firmware no informe <code>ESP_ERR_INVALID_ARG</code>.</td></tr>
+      <tr><td>Inversión</td><td><code>components/pwm_driver/pwm_driver.c:45</code>, <code>output.flags.output_invert</code></td><td>El valor 1 invierte la ruta al segundo GPIO. Si se desactiva, ambos pines tenderían a replicar la misma polaridad; el código no crea un canal separado.</td><td>Comparar flancos y niveles simultáneamente; comprobar fase y ausencia/presencia de solapamiento según la modificación, con carga desconectada durante la primera prueba.</td></tr>
+      <tr><td>Timer/canal</td><td><code>src/main.c:13-14</code></td><td>Selecciona recursos LEDC; compartir timer mantiene frecuencia y resolución comunes.</td><td>Asegurar que no haya otro componente usando o reconfigurando esos recursos.</td></tr>
+    </tbody>
+  </table>
+  <h3>Forma de onda predicha por el firmware</h3>
+  <p>Predicción ideal, antes de considerar tolerancia de reloj, retardos del GPIO/driver/puente y carga. GPIO4 parte alto con <code>hpoint=0</code>; GPIO5 es la polaridad invertida. Periodo esperado: 50 µs (20 kHz). Cada señal tiene 25 µs alto y 25 µs bajo. Sus niveles son opuestos, con diferencia ideal de fase de medio periodo (180°). Esta es una deducción de la configuración, no una captura experimental.</p>
+  <pre class="wave">Tiempo (µs)     0             25             50             75            100
+                |--------------|--------------|--------------|--------------|
+GPIO4 (normal)  ‾‾‾‾‾‾‾‾‾‾‾‾‾‾|______________|‾‾‾‾‾‾‾‾‾‾‾‾‾‾|______________
+GPIO5 (invert.) ______________|‾‾‾‾‾‾‾‾‾‾‾‾‾‾|______________|‾‾‾‾‾‾‾‾‾‾‾‾‾‾
+                &lt;--- 25 µs ---&gt;&lt;--- 25 µs ---&gt;  Periodo = 50 µs</pre>
+  <div class="callout warning"><strong>Mediciones pendientes:</strong> no se hallaron capturas de osciloscopio ni archivos de analizador lógico en el workspace. Verificar con instrumento periodo, duty, inversión, amplitud y comportamiento durante encendido/reset. Para comprobar seguridad del puente, observar señales en los pines de entrada del L298N y confirmar su pin EN y alimentación por separado. El firmware solo permite predecir los GPIO.</div>
+  <h3>Cinco preguntas de sustentación y respuestas</h3>
+  <ol>
+    <li><strong>¿Cuál función inicia realmente la aplicación?</strong><br><strong>Respuesta:</strong> <code>app_main()</code> en <code>src/main.c</code>, que es el punto de entrada esperado por ESP-IDF. No es el <code>setup()</code>/<code>loop()</code> Arduino del archivo de plantilla.</li>
+    <li><strong>¿Cómo se obtiene el 50 % de duty?</strong><br><strong>Respuesta:</strong> el temporizador tiene resolución de 10 bits, es decir, 1024 pasos. El driver carga 512; 512/1024 equivale a 0,5 o 50 %.</li>
+    <li><strong>¿Se generan las dos señales en canales LEDC distintos?</strong><br><strong>Respuesta:</strong> no. Se configura el canal 0 y se lo enruta a GPIO4; después se vuelve a configurar la ruta del mismo canal a GPIO5 con <code>output_invert=1</code>. La inversión se aplica al enrutamiento de salida.</li>
+    <li><strong>¿Qué reloj alimenta LEDC y qué garantiza <code>LEDC_AUTO_CLK</code>?</strong><br><strong>Respuesta:</strong> el código no fija una fuente particular; solicita al driver que seleccione una fuente/divisor válidos para frecuencia y resolución. La fuente concreta debe verificarse en el build/SDK o registros de la plataforma, no deducirse como una constante escrita por la aplicación.</li>
+    <li><strong>¿Cómo se garantiza tiempo muerto para proteger el puente?</strong><br><strong>Respuesta:</strong> este firmware no configura tiempo muerto. Solo invierte la polaridad de una ruta. Por eso la complementariedad lógica no prueba dead time ni protección frente a retardos de hardware; eso queda pendiente de diseño y medición del circuito.</li>
+  </ol>
+</section>
+
+<section class="section">
+  <h2>Alcance y datos pendientes de confirmar</h2>
+  <ul>
+    <li>Confirmar en esquema/cableado que GPIO4 y GPIO5 llegan a las entradas previstas del L298N y que la habilitación del puente queda en el estado esperado.</li>
+    <li>Medir en hardware frecuencia, ciclo útil, amplitud y desfase reales; los valores numéricos de la sección anterior son predicciones del firmware.</li>
+    <li>Confirmar en el build concreto qué fuente de reloj selecciona la versión de ESP-IDF y cuál es su tolerancia con la configuración de placa.</li>
+    <li>El código no contiene captura de osciloscopio, prueba de potencia, medición de corriente ni control de carga; el informe no supone que esos ensayos se hayan realizado.</li>
+  </ul>
+  <p class="small">Fin del informe. La fuente HTML queda en <code>docs/Informe_firmware_emisor_inductivo.html</code> para actualizarla junto al PDF.</p>
+</section>
+
+</body>
+</html>
